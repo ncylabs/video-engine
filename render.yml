@@ -1,0 +1,103 @@
+name: Render Video
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Mode render
+        type: choice
+        options: [preview, final, final-4k]
+        default: preview
+      project:
+        description: Nama proyek (nama file zip di video-project)
+        default: qr
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render
+  cancel-in-progress: true
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Periksa secrets
+        env:
+          PROJECT_REPO: ${{ secrets.PROJECT_REPO }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          VIDEO_PASSWORD: ${{ secrets.VIDEO_PASSWORD }}
+        run: |
+          test -n "$PROJECT_REPO" || { echo "Secret PROJECT_REPO belum diisi"; exit 1; }
+          test -n "$PROJECT_TOKEN" || { echo "Secret PROJECT_TOKEN belum diisi"; exit 1; }
+          test ${#VIDEO_PASSWORD} -ge 16 || { echo "VIDEO_PASSWORD minimal 16 karakter"; exit 1; }
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Pasang alat
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg p7zip-full >/dev/null
+          pip install -q numpy scipy pillow opencv-python-headless qrcode
+
+      - name: Ambil video-project (private)
+        env:
+          PROJECT_REPO: ${{ secrets.PROJECT_REPO }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: |
+          AUTH=$(printf 'x-access-token:%s' "$PROJECT_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" clone -q --depth 1 \
+            "https://github.com/$PROJECT_REPO.git" "$RUNNER_TEMP/src" >/dev/null 2>&1 \
+            || { echo "Gagal mengambil video-project: cek PROJECT_REPO dan PROJECT_TOKEN"; exit 1; }
+
+      - name: Render
+        env:
+          MODE: ${{ inputs.mode }}
+          PROJECT: ${{ inputs.project }}
+        run: python render.py "$RUNNER_TEMP/src" "$RUNNER_TEMP/work" "$MODE" "$PROJECT"
+
+      - name: Kunci hasil dengan password
+        if: success()
+        env:
+          VIDEO_PASSWORD: ${{ secrets.VIDEO_PASSWORD }}
+        run: |
+          cd "$RUNNER_TEMP/work"
+          7z a -t7z -mx=1 -mhe=on -p"$VIDEO_PASSWORD" "$RUNNER_TEMP/hasil.7z" preview.mp4 final.mp4 -bso0 -bsp0 2>/dev/null || true
+          test -s "$RUNNER_TEMP/hasil.7z"
+
+      - name: Kunci log error
+        if: failure()
+        env:
+          VIDEO_PASSWORD: ${{ secrets.VIDEO_PASSWORD }}
+        run: |
+          if [ -f "$RUNNER_TEMP/work/render.log" ] && [ ${#VIDEO_PASSWORD} -ge 16 ]; then
+            7z a -t7z -mhe=on -p"$VIDEO_PASSWORD" "$RUNNER_TEMP/error.7z" "$RUNNER_TEMP/work/render.log" -bso0 -bsp0
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: hasil-${{ inputs.mode }}
+          path: ${{ runner.temp }}/hasil.7z
+          retention-days: 1
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: error
+          path: ${{ runner.temp }}/error.7z
+          retention-days: 1
+          if-no-files-found: ignore
+
+      - name: Bersihkan
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/src" "$RUNNER_TEMP/work"

@@ -1,0 +1,28 @@
+name: Tes Blender 3D
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  blender:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Pasang Blender dan FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq blender python3-numpy ffmpeg >/dev/null
+      - name: Render adegan 3D
+        run: |
+          blender -b --factory-startup --python-exit-code 1 -P blender_test.py
+          ffmpeg -loglevel error -framerate 12 -i frames/%04d.png -c:v libx264 -pix_fmt yuv420p preview.mp4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: blender-preview
+          path: preview.mp4
+          retention-days: 1
